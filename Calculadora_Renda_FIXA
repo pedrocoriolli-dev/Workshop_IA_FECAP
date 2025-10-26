@@ -1,0 +1,300 @@
+# Instalar bibliotecas necessárias (caso não estejam instaladas)
+!pip install ipywidgets
+
+# Interface melhorada: Calculadora Renda Fixa
+import ipywidgets as widgets
+from IPython.display import display, HTML, clear_output
+import math
+from datetime import datetime
+
+# --- Estilos visuais ---
+css = """
+<style>
+.card {
+  background: #ffffff;
+  border-radius: 10px;
+  box-shadow: 0 4px 18px rgba(0,0,0,0.08);
+  padding: 14px;
+  margin-bottom: 12px;
+}
+.header {
+  display:flex;
+  align-items:center;
+  gap:12px;
+  margin-bottom:10px;
+}
+.logo-circle {
+  width:48px;height:48px;border-radius:50%;background:#2E8B57;display:flex;align-items:center;justify-content:center;color:white;font-weight:700;
+}
+.title {
+  font-size:18px;font-weight:700;color:#23323a;
+}
+.subtitle { font-size:12px;color:#65767a;margin-top:2px }
+.input-row { display:flex; gap:10px; align-items:center; margin-bottom:8px; }
+.small { font-size:12px; color:#5a6b6e; }
+.result-grid { display:flex; gap:12px; flex-wrap:wrap; margin-top:10px; }
+.result-card { flex:1; min-width:250px; background:linear-gradient(180deg,#ffffff,#fbfffb); border-radius:8px; padding:12px; border:1px solid #eef6ee; }
+.result-title { font-weight:700; color:#1f5f3a; margin-bottom:8px; }
+.kv { display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px dashed #eef6ee; font-size:13px; }
+.kv:last-child { border-bottom:none; }
+.ir-negative { color:#c0392b; font-weight:700; }
+.value-strong { font-weight:700; color:#224b39; }
+.footer-note { font-size:12px; color:#6d7e7a; margin-top:8px; }
+.btn-row { display:flex; gap:8px; margin-top:8px; }
+</style>
+"""
+display(HTML(css))
+
+# --- Funções de cálculo ---
+def calcular_ir(dias):
+    if dias <= 180:
+        return 0.225
+    elif dias <= 360:
+        return 0.20
+    elif dias <= 720:
+        return 0.175
+    else:
+        return 0.15
+
+def format_brl(x):
+    return f"R$ {x:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+# Substitua a função simular existente pela versão corrigida abaixo
+
+def simular(val, prazo, unidade, selic_pct, cdi_pct, cdb_pct_rel, lci_pct_rel):
+    # converte prazo para dias
+    if unidade == "Dias":
+        dias = prazo
+    elif unidade == "Meses":
+        dias = prazo * 30
+    else: # Anos
+        dias = prazo * 365
+    anos = dias / 365.0
+
+    # taxas efetivas a.a.
+    selic = selic_pct / 100.0
+    cdi = cdi_pct / 100.0
+
+    # Ajustes: CDB e LCI são informados como % do DI/CDI (por exemplo 100 -> 1.00)
+    cdb_factor = cdb_pct_rel / 100.0
+    lci_factor = lci_pct_rel / 100.0
+
+    # Rendimento bruto anual aproximado (modelo simples composto anual)
+    # CDB/RDB usa CDI * fator
+    taxa_cdb_a = cdi * cdb_factor
+    rendimento_bruto_cdb = val * ((1 + taxa_cdb_a) ** anos - 1)
+
+    # IR regressivo
+    ir_pct = calcular_ir(dias)
+    deducao_ir = rendimento_bruto_cdb * ir_pct
+    rendimento_liquido_cdb = rendimento_bruto_cdb * (1 - ir_pct)   # CORREÇÃO: usar ir_pct
+    valor_total_liquido_cdb = val + rendimento_liquido_cdb
+
+    # LCI/LCA isento (usa CDI * fator de LCI)
+    taxa_lci_a = cdi * lci_factor
+    rendimento_liquido_lci = val * ((1 + taxa_lci_a) ** anos - 1)
+    valor_total_liquido_lci = val + rendimento_liquido_lci
+
+    # Poupança: regra simplificada adotada aqui:
+    # - quando Selic > 8.5% a.a., poupança = 0.5 * Selic a.a.
+    # - quando Selic <= 8.5% a.a., poupança fixa 3.5% a.a. (0.035)
+    if selic > 0.085:
+        taxa_poup_a = 0.5 * selic
+    else:
+        taxa_poup_a = 0.035
+    rendimento_poup = val * ((1 + taxa_poup_a) ** anos - 1)
+    valor_total_liquido_poup = val + rendimento_poup
+
+    # rentabilidades percentuais (sobre capital inicial)
+    rent_poup_pct = rendimento_poup / val * 100
+    rent_cdb_pct = rendimento_liquido_cdb / val * 100
+    rent_lci_pct = rendimento_liquido_lci / val * 100
+
+    return {
+        "dias": dias,
+        "anos": anos,
+        "poupanca": {
+            "valor_total": valor_total_liquido_poup,
+            "rendimento": rendimento_poup,
+            "rent_pct": rent_poup_pct,
+            "ir": 0.0
+        },
+        "cdb": {
+            "valor_total": valor_total_liquido_cdb,
+            "rendimento": rendimento_liquido_cdb,
+            "rent_pct": rent_cdb_pct,
+            "ir": -deducao_ir
+        },
+        "lci": {
+            "valor_total": valor_total_liquido_lci,
+            "rendimento": rendimento_liquido_lci,
+            "rent_pct": rent_lci_pct,
+            "ir": 0.0
+        }
+    }
+
+# --- Widgets ---
+valor_input = widgets.BoundedFloatText(value=100.0, min=0.01, step=1.0, description='', layout=widgets.Layout(width='auto', flex='1 1 auto'))
+valor_label = widgets.HTML("<b>Valor de Aplicação</b><div class='small'>R$</div>")
+
+prazo_input = widgets.IntText(value=360, description='', layout=widgets.Layout(width='120px'))
+unidade_prazo = widgets.Dropdown(options=["Dias", "Meses", "Anos"], value="Dias", layout=widgets.Layout(width='120px'))
+
+selic_input = widgets.FloatSlider(
+    value=13.65,
+    min=0.0,
+    max=30.0,
+    step=0.01,
+    description='SELIC (% a.a.):',
+    style={'description_width': 'initial'},
+    layout=widgets.Layout(width='360px')
+)
+cdi_input = widgets.FloatSlider(
+    value=13.65,
+    min=0.0,
+    max=30.0,
+    step=0.01,
+    description='CDI (% a.a.):',
+    style={'description_width': 'initial'},
+    layout=widgets.Layout(width='360px')
+)
+
+cdb_input = widgets.IntSlider(value=100, min=80, max=120, step=1, description='CDB % do CDI', layout=widgets.Layout(width='auto', flex='1 1 auto'))
+lci_input = widgets.IntSlider(value=100, min=80, max=120, step=1, description='LCI % do CDI', layout=widgets.Layout(width='auto', flex='1 1 auto'))
+
+botao_simular = widgets.Button(description="Simular Rentabilidade", button_style='success', layout=widgets.Layout(width='260px'))
+botao_reset = widgets.Button(description="Resetar Valores", button_style='', layout=widgets.Layout(width='140px'))
+
+saida = widgets.Output()
+
+# --- Layout de cabeçalho e inputs ---
+cabecalho = widgets.HTML(f"""
+<div class='card'>
+  <div class='header'>
+    <div class='logo-circle'>RF</div>
+    <div>
+      <div class='title'>Calculadora Renda Fixa</div>
+      <div class='subtitle'>Simule e compare Poupança, CDB/RDB e LCI/LCA</div>
+    </div>
+  </div>
+""")
+
+input_layout = widgets.VBox([
+    widgets.VBox([
+        widgets.HTML("<div style='font-size:12px;color:#5a6b6e;margin-bottom:6px'><b>Valor de Aplicação</b></div>"),
+        widgets.HBox([
+            widgets.HTML("<div style='font-weight:700;font-size:16px;color:#224b39'>R$</div>"),
+            valor_input
+        ])
+    ], layout=widgets.Layout(min_width='240px', flex='1 1 auto')),
+
+    widgets.VBox([
+        widgets.HTML("<div style='font-size:12px;color:#5a6b6e;margin-bottom:6px'><b>Tempo de Investimento</b></div>"),
+        widgets.HBox([
+            prazo_input,
+            unidade_prazo
+        ])
+    ], layout=widgets.Layout(min_width='260px', flex='1 1 auto')),
+
+    widgets.VBox([
+        widgets.HTML("<div style='font-size:12px;color:#5a6b6e;margin-bottom:6px'><b>Taxas de referência</b></div>"),
+        widgets.HBox([
+            selic_input,
+            cdi_input
+        ])
+    ], layout=widgets.Layout(min_width='220px', flex='1 1 auto'))
+])
+
+sliders_layout = widgets.VBox([
+    widgets.HTML("<div style='margin-bottom:6px;font-size:12px;color:#5a6b6e'><b>Percentual sobre CDI</b></div>"),
+    widgets.HBox([
+        cdb_input,
+        lci_input
+    ], layout=widgets.Layout(gap='12px', flex_wrap='wrap'))
+])
+
+button_layout = widgets.HBox([
+    botao_simular,
+    botao_reset
+], layout=widgets.Layout(gap='8px', margin='8px 0 0 0'))
+
+
+# --- Callback ---
+def atualiza_resultados(_=None):
+    with saida:
+        clear_output()
+        val = float(valor_input.value)
+        prazo = int(prazo_input.value)
+        unidade = unidade_prazo.value
+        selic = float(selic_input.value)
+        cdi = float(cdi_input.value)
+        cdb_pct = int(cdb_input.value)
+        lci_pct = int(lci_input.value)
+
+        r = simular(val, prazo, unidade, selic, cdi, cdb_pct, lci_pct)
+
+        # construir HTML de resultado
+        timestamp = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+        html = f"""
+        <div class='card'>
+          <div style='display:flex; justify-content:space-between; align-items:center; margin-bottom:8px'>
+            <div style='font-weight:700;color:#23323a'>Resultado da Simulação</div>
+            <div style='font-size:12px;color:#7a8b88'>Atualizado em {timestamp}</div>
+          </div>
+
+          <div class='result-grid'>
+            <div class='result-card'>
+              <div class='result-title'>Poupança</div>
+              <div class='kv'><div class='small'>Valor Total Líquido</div><div class='value-strong'>{format_brl(r['poupanca']['valor_total'])}</div></div>
+              <div class='kv'><div class='small'>Rendimento Líquido</div><div>{format_brl(r['poupanca']['rendimento'])}</div></div>
+              <div class='kv'><div class='small'>Rentabilidade</div><div>{r['poupanca']['rent_pct']:.2f}%</div></div>
+              <div class='kv'><div class='small'>Rentabilidade Anual</div><div>{(r['poupanca']['rent_pct']/(r['anos'] if r['anos']>0 else 1)):.2f}%</div></div>
+            </div>
+
+            <div class='result-card'>
+              <div class='result-title'>CDB / RDB</div>
+              <div class='kv'><div class='small'>Valor Total Líquido</div><div class='value-strong'>{format_brl(r['cdb']['valor_total'])}</div></div>
+              <div class='kv'><div class='small'>Rendimento Líquido</div><div>{format_brl(r['cdb']['rendimento'])}</div></div>
+              <div class='kv'><div class='small'>Rentabilidade</div><div>{r['cdb']['rent_pct']:.2f}%</div></div>
+              <div class='kv'><div class='small'>Dedução IR</div><div class='ir-negative'>{format_brl(r['cdb']['ir'])}</div></div>
+            </div>
+
+            <div class='result-card'>
+              <div class='result-title'>LCI / LCA</div>
+              <div class='kv'><div class='small'>Valor Total Líquido</div><div class='value-strong'>{format_brl(r['lci']['valor_total'])}</div></div>
+              <div class='kv'><div class='small'>Rendimento Líquido</div><div>{format_brl(r['lci']['rendimento'])}</div></div>
+              <div class='kv'><div class='small'>Rentabilidade</div><div>{r['lci']['rent_pct']:.2f}%</div></div>
+              <div class='kv'><div class='small'>Tributação</div><div>Isento</div></div>
+            </div>
+          </div>
+
+          <div class='footer-note'>Valores aproximados. IR calculado com base na tabela regressiva aplicada sobre o rendimento bruto.</div>
+        </div>
+        """
+        display(HTML(html))
+
+def on_click_simular(btn):
+    atualiza_resultados()
+
+def on_click_reset(btn):
+    valor_input.value = 100.0
+    prazo_input.value = 360
+    unidade_prazo.value = "Dias"
+    selic_input.value = 13.65
+    cdi_input.value = 13.65
+    cdb_input.value = 100
+    lci_input.value = 100
+    atualiza_resultados()
+
+botao_simular.on_click(on_click_simular)
+botao_reset.on_click(on_click_reset)
+
+# Exibição
+display(cabecalho)
+display(input_layout)
+display(sliders_layout)
+display(button_layout)
+display(saida)
+
+# calcula inicialmente
+atualiza_resultados()
